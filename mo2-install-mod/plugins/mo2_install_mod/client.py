@@ -73,7 +73,8 @@ class Client:
         while time.monotonic() < deadline:
             try:
                 result = read_json(reply, limit=1024 * 1024)
-            except FileNotFoundError:
+            except (FileNotFoundError, PermissionError):
+                # Windows can briefly lock a newly published reply. Keep polling the same request.
                 time.sleep(0.1)
                 continue
             except (OSError, ValueError, Error) as exc:
@@ -122,14 +123,14 @@ def wait_seconds(value: str) -> float:
 
 
 def parser() -> argparse.ArgumentParser:
-    root = argparse.ArgumentParser(description="Install Nexus and custom archives through a running MO2 instance.")
+    root = argparse.ArgumentParser(description="Install downloads and local packages through a running MO2 instance.")
     root.add_argument("--instance", type=Path, required=True, help="MO2 base directory")
     root.add_argument("--session", help="session returned by a previous request")
     commands = root.add_subparsers(dest="command", required=True)
     install = commands.add_parser("install", help="create or replace a mod")
     install.add_argument("archive", type=Path)
     install.add_argument("--profile", required=True)
-    install.add_argument("--custom", action="store_true", help="read version and optional gameName from meta.ini inside the archive")
+    install.add_argument("--local", action="store_true", help="install a local package from outside Downloads without retaining its path")
     target = install.add_mutually_exclusive_group(required=True)
     target.add_argument("--name", help="exact new mod name")
     target.add_argument("--replace", help="exact existing mod name")
@@ -160,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "install":
             result = client.request("install", archive=str(args.archive.resolve()),
                                     profile=args.profile, name=args.name or args.replace,
-                                    replace=args.replace is not None, custom=args.custom)
+                                    replace=args.replace is not None, local=args.local)
             if args.wait:
                 result = client.wait(result, args.wait)
         elif args.command == "respond":

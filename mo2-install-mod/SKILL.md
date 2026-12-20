@@ -1,30 +1,39 @@
 ---
 name: mo2-install-mod
-description: Install and replace Nexus and custom Skyrim archives in MO2 through Simple Installer, Root Builder, or interactive FOMOD Plus choices.
+description: Install or replace game mods in MO2.
 compatibility: MO2 2.5.2, MO2 2.5.3.
 ---
 
 # Install Mods in MO2
 
-Run the commands below from this skill's directory.
-
 ## Instance paths
 
-Read the instance's `ModOrganizer.ini` to resolve its paths.
-Under `[Settings]`, `base_directory` defaults to the directory containing that INI.
-`download_directory` defaults to `%BASE_DIR%/downloads`; `%BASE_DIR%` refers to the resolved base directory.
-Use `$base` for the resolved base directory, `$archive` for the archive's absolute path, and `$profile` for the intended profile name.
+In `ModOrganizer.ini` → `[Settings]`, `base_directory` defaults to the INI's directory.
+Use this resolved path as `$base` and as `%BASE_DIR%` in `download_directory` (default `%BASE_DIR%/downloads`).
 
-## Archive and metadata
+## Archives
 
-Use a completed ZIP, 7z, or RAR archive with a Simple Installer, Root Builder, or XML FOMOD layout.
-Legacy scripted FOMOD installers are unsupported.
+Use a ZIP, 7z, or RAR with a Data, game-root (Root Builder), or XML FOMOD layout.
+Put metadata in `[General]` of an adjacent UTF-8 file named `<archive>.meta` (e.g. `Mod.zip.meta`).
+The installer ignores `meta.ini` at the archive root and rejects FOMOD instructions that could overwrite the installed mod's `meta.ini`.
 
-### Nexus archives
+| Source | Archive location | Sidecar fields |
+| --- | --- | --- |
+| Local package (`--local`) | Outside the Downloads tree | `version`, optional `gameName` (defaults to the managed game) |
+| Direct download | Directly in Downloads | `directURL`, `gameName`, `version` |
+| Nexus download | Directly in Downloads | [Nexus metadata](#nexus-metadata) |
 
-`$archive` must be directly in the resolved Downloads directory.
-Reuse existing MO2 download metadata in `<archive>.meta` if it identifies the intended Nexus upload and file version.
-If no sidecar exists, create a UTF-8 `<archive>.meta` with MO2 closed using the selected upload's information:
+`installationFile` holds the download filename and stays empty for local packages.
+MO2 caches download metadata, so edit download sidecars with MO2 closed and preserve existing `installed` and `uninstalled` flags.
+
+For local packages and direct downloads, `gameName` must match the managed game or an alternative MO2 accepts (e.g. `SkyrimSE` for `SkyrimVR`).
+For direct downloads, use the HTTP(S) archive URL.
+Take `version` from the selected release's tag or notes and omit Nexus fields.
+
+### Nexus metadata
+
+Use the selected upload's `name`, `version`, and `fileCategory` in [MO2's download metadata](https://github.com/ModOrganizer2/modorganizer/blob/v2.5.2/src/downloadmanager.cpp).
+`gameName` identifies the Nexus catalog (`SkyrimSE` even for VR uploads on `skyrimspecialedition`).
 
 ```ini
 [General]
@@ -41,149 +50,84 @@ installed=false
 uninstalled=false
 ```
 
-Preserve the field capitalization shown; write `gameName`, `modID`, and `fileID` without surrounding quotes.
+`category` is the mod's Nexus category ID.
+`fileCategory`: MAIN 1, UPDATE 2, OPTIONAL 3, OLD_VERSION 4, MISCELLANEOUS 5, DELETED 6, ARCHIVED 7.
 
-| Field | Meaning |
-| --- | --- |
-| `gameName` | Source catalog, not the managed game: `SkyrimSE` for `skyrimspecialedition`, including VR uploads. |
-| `modID`, `fileID` | Positive Nexus mod and upload IDs within that catalog. |
-| `name`, `version` | Selected upload's display name and version—not the archive filename or the mod page's latest version. |
-| `fileCategory` | Nexus upload category: MAIN `1`, UPDATE `2`, OPTIONAL `3`, OLD_VERSION `4`, MISCELLANEOUS `5`, DELETED `6`, ARCHIVED `7`. |
-| `modName`, `category` | Mod title as plain text and Nexus mod-category ID, which MO2 maps to its local category. |
+Optional `description` supplies the Downloads tooltip: HTML-escape the selected upload's plain text, replace line breaks with `<br />` followed by a newline, then apply Qt INI string encoding.
 
-Qt INI string values need `\\` for a literal backslash and `\"` for an embedded quote.
+### INI encoding
+
+Preserve key capitalization and leave `gameName`, `modID`, and `fileID` unquoted.
+In [Qt INI](https://doc.qt.io/archives/qt-6.7/qsettings.html#Format-enum) strings, use `\\` for a literal backslash and `\"` for an embedded quote.
 Enclose values containing commas or semicolons, or leading/trailing whitespace, in double quotes.
 Escape a literal initial `@` as `@@`, and line breaks and tabs as `\n`, `\r`, and `\t`.
-Optional `description` supplies the Downloads tooltip: HTML-escape the selected upload's plain text, replace line breaks with `<br />` followed by a newline, then apply Qt INI string encoding.
-The false installation flags above are for new sidecars; preserve existing sidecars' stored fields and download state.
 
-### Custom archives
+## Install or replace
 
-`--custom` reads package metadata from a UTF-8 `meta.ini` at the archive root:
-
-```ini
-[General]
-version=1.0.0
-gameName=SkyrimSE
-```
-
-`version` is the package's declared release version and is required.
-Optional `gameName` is MO2's game short name, matched case-insensitively; if omitted, the target instance's game is used.
-`SkyrimSE` can identify an SE package installed into Skyrim VR.
-Only these two fields are imported from the package's `meta.ini`.
-
-## Connect
-
-Start the target MO2 instance with `$profile` selected if it is not already running.
-Check the connection with the bundled client:
+From the skill directory, with MO2 running:
 
 ```powershell
-$client = (Resolve-Path -LiteralPath 'plugins\mo2_install_mod\client.py').Path
+$client = 'plugins/mo2_install_mod/client.py'
 mise exec -- python -B $client --instance $base status
 ```
 
-`ready` confirms that the running plugin's version matches this client's.
-Check the reported profile and paths, and resolve any active installation before starting another.
-If the check fails, follow [setup](references/setup.md).
-
-## Install
-
-`--profile` must match MO2's active profile; it does not switch profiles.
-Use `--name` for a new mod; that name must not already exist:
+`ready` confirms a matching plugin version.
+Check `profile`, `downloads`, and `active` before installing.
+For connection or version errors, see [setup](references/setup.md).
 
 ```powershell
-mise exec -- python -B $client --instance $base install $archive --profile $profile --name 'Engine Fixes VR - Part 2'
+mise exec -- python -B $client --instance $base install $archive --profile $profile --name $name
 ```
 
-Use `--replace` with the exact name of an installed mod, excluding backups and separators:
+`--profile` checks the active profile without switching it.
+`--name` creates a disabled mod.
+To replace a mod, use `--replace` instead of `--name` with its exact installed name.
+Replacement overwrites local edits across all profiles and honors MO2's backup setting.
+It preserves notes, categories, and the active profile's priority and enabled state.
 
-```powershell
-mise exec -- python -B $client --instance $base install $archive --profile $profile --replace 'Engine Fixes VR - Part 2'
-```
+MO2 normalizes versions (`1.0.0` → `1.0.0.0`) and marks downloads installed.
+Root Builder puts game-root files under `<mods>/<name>/Root/` and Data contents alongside `Root/`.
 
-For custom archives, add `--custom` to either operation:
+## Results and recovery
 
-```powershell
-mise exec -- python -B $client --instance $base install $archive --custom --profile $profile --name 'Azurite Weathers - HDR'
-```
-
-Replacement removes the previous package's files from the shared mod directory, affecting every profile using that mod.
-MO2's backup preference applies.
-
-Simple Installer handles Data layouts.
-Root Builder places game-root files under `<mods>/<name>/Root/`, while Data contents such as `Scripts/` or `SKSE/` remain outside `Root/`.
-
-## Read the result
-
-The client returns JSON with these exit codes:
-
-| Exit | Result |
+| Exit | JSON status |
 | --- | --- |
-| 0 | `complete` or `ready`. |
-| 1 | `failed` or `cancelled`. |
-| 2 | `needs_input`: answer FOMOD choices, or leave the reported error/dialog to the user. |
-| 3 | Installation is ongoing or completion is unknown. |
+| 0 | `ready` or `complete` (installed metadata verified after reload) |
+| 1 | `failed` or `cancelled`; no automatic rollback |
+| 2 | `needs_input`: handle `fomod-plus` below; leave other dialogs to the user |
+| 3 | Still running or outcome unknown |
 
-`complete` confirms the installed game, version, and archive association after metadata is saved and reloaded.
-Versions use MO2's canonical formatting; for example, `1.0.0` is reported as `1.0.0.0`.
-Nexus installations also verify the upload association and download Installed flag; custom mods are recorded without Nexus identities or upload associations.
-New mods are installed disabled; activation is separate.
-Replacement also verifies unchanged enabled state and priority in the active profile.
-
-Use the returned `operation` and `session` IDs as `$operation` and `$session` for follow-up commands.
-To query status:
+`install` and `respond` wait up to 120 seconds by default (`--wait 0` skips waiting after acknowledgment).
+A timeout, Ctrl+C, or connection failure does not cancel installation.
+Query the original `session` and `operation` instead of repeating `install`:
 
 ```powershell
 mise exec -- python -B $client --instance $base --session $session status $operation
 ```
 
-For standard message boxes, `dialog` includes `text`, `informative_text`, and `buttons` in addition to its title and class.
-After the user handles a reported error or dialog in MO2, query the same operation for its outcome.
+Replace `status` with `cancel` to request cancellation.
+`cancel_requested` acknowledges the request; `cancelled` confirms cancellation.
 
-To request cancellation:
+## FOMOD Plus
 
-```powershell
-mise exec -- python -B $client --instance $base --session $session cancel $operation
-```
-
-`install` waits up to 120 seconds by default; `--wait 0` returns after acceptance.
-`respond` uses the same wait limit, but its initial reply follows the applied answer.
-A timeout, Ctrl+C, or connection failure does not cancel installation; query the same operation rather than repeating `install`.
-`cancel_requested=true` acknowledges the request; `cancelled` confirms the installation has stopped.
-Failure or cancellation does not roll back changes already made to the mod.
-
-## FOMOD choices
-
-FOMOD Plus evaluates dependencies and enforces choice constraints.
-The client reads and operates its wizard without automatically advancing or installing.
-
-`needs_input` with `dialog.kind="fomod-plus"` exposes the current step, group IDs, selection counts, available `actions`, and a `view` token.
-Selections can be native defaults or restored choices.
-List a group's choices, then retrieve descriptions as needed:
+For `dialog.kind="fomod-plus"`, use the current `dialog.view`, group IDs, and available `actions`.
+`dialog.groups` shows counts, not option names.
+Use `--group` to see each option's ID, name, selection state, and availability, or `--option` for its description.
 
 ```powershell
 mise exec -- python -B $client --instance $base --session $session status $operation --group '0.1'
 mise exec -- python -B $client --instance $base --session $session status $operation --option '0.1.0'
+mise exec -- python -B $client --instance $base --session $session respond $operation --view $view --select '0.1.0' --action next
 ```
 
-Choices include their IDs, names, selected/enabled state, and radio/checkbox control type.
-Respond using the current `dialog.view` token:
+Repeat `--select` or `--deselect` for multiple changes.
+Unspecified choices persist.
+For radio groups, select a different option instead of deselecting.
+`--action` defaults to `stay`; the wizard can offer `back`, `next`, or `install`.
 
-```powershell
-mise exec -- python -B $client --instance $base --session $session respond $operation `
-    --view '<view-token>' --select '0.1.0' --action next
-```
+Use the returned view after each answer.
+`STALE_VIEW` can reflect changes on earlier pages.
+`CHOICE_REJECTED` can leave partial selections without advancing.
+A failed answer does not end the installation; query its status before responding again.
 
-Repeat `--select` or `--deselect` for multiple choices; unspecified options stay unchanged.
-For radio groups, select another option, including `None` when offered, rather than deselecting the current one.
-`--action` defaults to `stay`; `back`, `next`, and `install` are available only when reported by the wizard.
-
-Read the returned state after each answer and use its current IDs and token.
-`STALE_VIEW` rejects an answer when the observed step or selections have changed, including selections on earlier pages.
-A failed response does not itself fail the installation; query its status before answering again.
-For `CHOICE_REJECTED`, some selections may have changed, but navigation was not performed.
-
-## References
-
-- [MO2 2.5.2 download metadata](https://github.com/ModOrganizer2/modorganizer/blob/v2.5.2/src/downloadmanager.cpp)
-- [Qt 6.7 INI format](https://doc.qt.io/archives/qt-6.7/qsettings.html#Format-enum)
+Tell the user which FOMOD options were used.

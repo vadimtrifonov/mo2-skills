@@ -63,10 +63,6 @@ class Probe(mobase.IPluginInstallerSimple):
                     self.control = command
                 elif action == "release" and self.dialog is not None:
                     self.dialog.reject()
-                elif action == "acknowledge_extraction_cancel":
-                    dialog = QApplication.activeModalWidget()
-                    assert isinstance(dialog, QMessageBox) and dialog.windowTitle() == "Extraction cancelled"
-                    dialog.button(QMessageBox.StandardButton.Ok).click()
                 elif action == "snapshot":
                     mods = []
                     for name in self.organizer.modList().allMods():

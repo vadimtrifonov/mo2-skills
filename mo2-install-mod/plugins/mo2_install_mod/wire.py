@@ -10,8 +10,8 @@ import re
 import tempfile
 import uuid
 
-VERSION = "1.1.0"
-PROTOCOL = 1
+VERSION = "1.2.0"
+PROTOCOL = 2
 MAX_REQUEST = 64 * 1024
 TERMINAL = {"complete", "failed", "cancelled"}
 

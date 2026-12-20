@@ -13,7 +13,7 @@ import time
 import uuid
 
 import mobase
-from PyQt6.QtCore import QSettings, QTimer, qVersion
+from PyQt6.QtCore import QSettings, QTimer, QUrl, qVersion
 
 from . import dialogs, fomod
 from .wire import Error, PROTOCOL, TERMINAL, VERSION, channel, identifier, path_key, read_json, validate_name, write_json
@@ -28,7 +28,7 @@ class Installation:
     replace: bool
     source: dict
     previous: dict | None
-    custom: bool = False
+    local: bool = False
     status: str = "accepted"
     installer: str | None = None
     error: dict | None = None
@@ -42,10 +42,24 @@ class Installation:
     metadata_deadline: float = 0.0
     output: dict = field(default_factory=dict)
 
+    @property
+    def nexus(self) -> bool:
+        return self.source.get("repository") == "Nexus"
+
+    def check_associations(self, recorded: str, saved: str, uploads: list[list[int]]):
+        expected = "" if self.local else self.archive.name
+        if recorded != expected or saved != expected:
+            raise Error("VERIFY_FAILED", "The installed archive association differs from the requested package.")
+        if self.nexus:
+            if [self.source["modID"], self.source["fileID"]] not in uploads:
+                raise Error("VERIFY_FAILED", "The installed Nexus upload association is missing.")
+        elif uploads:
+            raise Error("VERIFY_FAILED", "The mod retained Nexus upload associations.")
+
     def snapshot(self, session: str) -> dict:
         result = {"operation": self.id, "session": session, "status": self.status,
                   "archive": str(self.archive), "name": self.name, "profile": self.profile,
-                  "replace": self.replace, "custom": self.custom, "installer": self.installer,
+                  "replace": self.replace, "local": self.local, "installer": self.installer,
                   "cancel_requested": self.cancel_requested}
         if self.error:
             result["error"] = self.error
@@ -76,7 +90,7 @@ class InstallMod(mobase.IPluginInstallerSimple):
         return "Vadim"
 
     def description(self):
-        return "Installs Nexus and custom archives through Simple Installer, Root Builder, and FOMOD Plus from a local client."
+        return "Installs downloads and local packages through Simple Installer, Root Builder, and FOMOD Plus from a local client."
 
     def version(self):
         return mobase.VersionInfo(VERSION)
@@ -225,20 +239,23 @@ class InstallMod(mobase.IPluginInstallerSimple):
             raise Error("MO2_BUSY", "Finish the current MO2 operation or dialog first.")
         if request.get("profile") != self.organizer.profileName():
             raise Error("WRONG_PROFILE", "The active MO2 profile differs from the requested profile.")
-        custom = request.get("custom", False)
-        if type(request.get("replace")) is not bool or type(custom) is not bool:
-            raise Error("INVALID_REQUEST", "replace and custom must be booleans.")
+        local = request.get("local", False)
+        if type(request.get("replace")) is not bool or type(local) is not bool:
+            raise Error("INVALID_REQUEST", "replace and local must be booleans.")
         name = validate_name(request.get("name"))
         archive = Path(request["archive"]).resolve()
         if not archive.is_file() or archive.suffix.lower() not in {".zip", ".7z", ".rar"}:
             raise Error("INVALID_ARCHIVE", "Use a completed ZIP, 7z, or RAR archive.")
-        if not custom and archive.parent != Path(self.organizer.downloadsPath()).resolve():
-            raise Error("INVALID_ARCHIVE", "Use a Nexus archive directly in MO2's Downloads directory.")
+        downloads = Path(self.organizer.downloadsPath()).resolve()
+        if local and archive.is_relative_to(downloads):
+            raise Error("INVALID_ARCHIVE", "Keep local packages outside MO2's Downloads directory.")
+        if not local and archive.parent != downloads:
+            raise Error("INVALID_ARCHIVE", "Use an archive directly in MO2's Downloads directory.")
         if request["replace"] and archive.is_relative_to((Path(self.organizer.modsPath()) / name).resolve()):
             raise Error("INVALID_ARCHIVE", "Replacement would remove the input archive from the target mod.")
         previous = self.target(name, request["replace"])
-        source = {} if custom else self.source(archive)
-        job = Installation(request["id"], archive, name, request["profile"], request["replace"], source, previous, custom)
+        source = self.archive_source(archive, local)
+        job = Installation(request["id"], archive, name, request["profile"], request["replace"], source, previous, local)
         self.operations[job.id] = job
         self.active = job
         QTimer.singleShot(0, lambda: self.run(job))
@@ -309,47 +326,49 @@ class InstallMod(mobase.IPluginInstallerSimple):
         settings.endArray()
         return pairs
 
-    def source(self, archive: Path) -> dict:
+    def archive_source(self, archive: Path, local: bool) -> dict:
         sidecar = Path(str(archive) + ".meta")
         if not sidecar.is_file():
-            raise Error("MISSING_METADATA", "Prepare the archive's Nexus .meta file before installation.")
+            raise Error("MISSING_METADATA", f"Missing archive metadata: {sidecar.name}")
         data = self.ini(sidecar)
-        result = {key: data.value(key, "") for key in
-                  ("gameName", "modID", "fileID", "version", "repository", "fileCategory")}
-        try:
-            result["modID"] = int(result["modID"])
-            result["fileID"] = int(result["fileID"])
-            result["fileCategory"] = int(result["fileCategory"])
-        except (TypeError, ValueError):
-            raise Error("INVALID_METADATA", "Nexus mod/file IDs and fileCategory must be integers.") from None
-        if (not 0 < result["modID"] <= 0x7FFFFFFF or not 0 < result["fileID"] <= 0x7FFFFFFF or result["repository"] != "Nexus"
-                or self.organizer.getGame(result["gameName"]) is None
-                or not result["version"] or not mobase.VersionInfo(result["version"]).isValid()):
-            raise Error("INVALID_METADATA", "Provide a supported source game, positive Nexus IDs, repository=Nexus, and selected-file version.")
-        return result
-
-    def custom_source(self, entry) -> dict | None:
-        # Native extraction and cleanup use entry.path() under shared Temp.
-        # A unique mapping also prevents QSettings from reusing another archive's values.
-        if not entry.parent().move(entry, f"mo2-install-meta-{uuid.uuid4().hex}.ini"):
-            raise Error("INSTALL_FAILED", "MO2 could not prepare the archive's meta.ini for extraction.")
-        extracted = self._manager().extractFile(entry, False)
-        if not extracted:
-            # For a file entry, MO2 2.5.2 returns empty on cancellation; errors raise.
-            return None
-        data = self.ini(Path(extracted))
         version = data.value("version", "")
-        game_name = data.value("gameName", self.organizer.managedGame().gameShortName())
-        valid_ini = data.status() == QSettings.Status.NoError
-        del data
+        managed = self.organizer.managedGame()
+        managed_name = managed.gameShortName()
+        game_name = data.value("gameName", managed_name if local else "")
         parsed = mobase.VersionInfo(version) if isinstance(version, str) and version.strip() else None
-        if not valid_ini or parsed is None or not parsed.isValid() or not parsed.canonicalString():
-            raise Error("INVALID_METADATA", "The archive's meta.ini must declare a nonempty version in [General].")
-        game = self.organizer.getGame(game_name) if isinstance(game_name, str) else None
+        if data.status() != QSettings.Status.NoError or parsed is None or not parsed.isValid() or not parsed.canonicalString():
+            raise Error("INVALID_METADATA", "Declare a valid, nonempty version in [General].")
+        game = self.organizer.getGame(game_name) if isinstance(game_name, str) and game_name else None
         if game is None:
             raise Error("INVALID_METADATA", "gameName must identify a game supported by this MO2 instance.")
-        return {"version": parsed.canonicalString(), "gameName": game.gameShortName(),
-                "modID": 0, "repository": ""}
+        result = {"version": parsed.canonicalString(), "gameName": game.gameShortName(),
+                  "modID": 0, "repository": ""}
+
+        if local or data.contains("directURL"):
+            if result["gameName"] not in (managed_name, *managed.validShortNames()):
+                raise Error("INVALID_METADATA", f"gameName {game_name!r} is not compatible with {managed_name}.")
+            if (data.value("repository") or data.value("manualURL") or (local and data.contains("directURL"))
+                    or any(data.value(key, "") not in ("", "0", 0) for key in ("modID", "fileID"))):
+                raise Error("INVALID_METADATA", "The sidecar specifies a conflicting download source.")
+            if local:
+                return result
+            value = data.value("directURL")
+            url = QUrl(value, QUrl.ParsingMode.StrictMode) if isinstance(value, str) else QUrl()
+            if not url.isValid() or url.scheme() not in ("http", "https") or not url.host():
+                raise Error("INVALID_METADATA", "directURL must be an HTTP or HTTPS archive URL.")
+            return result
+
+        if data.value("repository") != "Nexus":
+            raise Error("INVALID_METADATA", "Provide the download's directURL or Nexus upload metadata.")
+        try:
+            mod_id = int(data.value("modID", ""))
+            file_id = int(data.value("fileID", ""))
+            int(data.value("fileCategory", ""))
+        except (TypeError, ValueError):
+            raise Error("INVALID_METADATA", "Nexus mod/file IDs and fileCategory must be integers.") from None
+        if not 0 < mod_id <= 0x7FFFFFFF or not 0 < file_id <= 0x7FFFFFFF:
+            raise Error("INVALID_METADATA", "Provide positive Nexus mod and upload IDs.")
+        return dict(result, modID=mod_id, fileID=file_id, repository="Nexus")
 
     def check_fomod_files(self, tree, config_path, prefix):
         # Extract a copy under a unique native Temp path. Leave ModuleConfig.xml
@@ -407,8 +426,8 @@ class InstallMod(mobase.IPluginInstallerSimple):
                 self.finish(job, "failed")
             return
         job.dialog = None
-        if job.custom:
-            self.refresh(job, self.apply_custom_metadata)
+        if not job.nexus:
+            self.refresh(job, self.apply_non_nexus_metadata)
             return
         job.status = "verifying"
         job.metadata_deadline = time.monotonic() + 30
@@ -456,7 +475,7 @@ class InstallMod(mobase.IPluginInstallerSimple):
         # mod object through its own end-hook refresh, so verification still needs a reload.
         self.refresh(job, self.verify)
 
-    def apply_custom_metadata(self, job: Installation):
+    def apply_non_nexus_metadata(self, job: Installation):
         if self.active is not job:
             return
         try:
@@ -467,6 +486,8 @@ class InstallMod(mobase.IPluginInstallerSimple):
             meta = self.ini(Path(self.organizer.modsPath()) / job.name / "meta.ini")
             for key, value in job.source.items():
                 meta.setValue("modid" if key == "modID" else key, value)
+            if job.local:
+                meta.setValue("installationFile", "")
             for key in ("newestVersion", "ignoredVersion", "nexusDescription", "nexusFileStatus", "nexusCategory",
                         "lastNexusQuery", "lastNexusUpdate", "nexusLastModified", "endorsed", "tracked"):
                 meta.remove(key)
@@ -475,7 +496,7 @@ class InstallMod(mobase.IPluginInstallerSimple):
             meta.endArray()
             meta.sync()
             if meta.status() != QSettings.Status.NoError:
-                raise Error("VERIFY_FAILED", "MO2 could not save the custom mod's metadata.")
+                raise Error("VERIFY_FAILED", "MO2 could not save the installed mod's metadata.")
             del meta
         except Exception as exc:
             job.error = self.problem(exc)
@@ -507,37 +528,32 @@ class InstallMod(mobase.IPluginInstallerSimple):
         try:
             self.context(job)
             self.target(job.name, job.replace)
-            if job.custom and job.source:
-                raise Error("INSTALLER_REQUIRED", "Custom archives must contain the mod files directly, rather than a nested installer archive.")
-            unsupported = []
+            if job.local and job.guessed_name is not None:
+                raise Error("INSTALLER_REQUIRED", "Local packages cannot contain a nested installer archive.")
+            # A packaged copy must not overwrite the installed mod's notes and categories.
+            embedded = tree.find("meta.ini")
+            if embedded is not None and embedded.isFile():
+                embedded.detach()
+                if not len(tree):
+                    raise Error("INVALID_ARCHIVE", "The archive contains only meta.ini.")
+
             metadata = []
             configs = []
             def inspect(path, entry):
-                if entry.name().lower() == "meta.ini" and job.custom and entry.path("/").lower() == "meta.ini" and entry.isFile():
-                    metadata.append(entry)
+                if entry.name().lower() == "meta.ini":
+                    metadata.append(entry.path("/"))
                 elif entry.name().lower() == "moduleconfig.xml" and entry.isFile():
                     configs.append(entry.path("/"))
-                elif entry.name().lower() == "meta.ini":
-                    unsupported.append(entry.path("/"))
                 return mobase.IFileTree.CONTINUE
             tree.walk(inspect)
-            if configs and not job.custom:
+            if configs:
                 # FOMOD source folders can contain unused authoring metadata.
                 # Reserve the mod-root metadata, not every file in those folders.
                 prefix = "/".join(configs[0].split("/")[:-2])
                 reserved = {"meta.ini", (prefix + "/meta.ini").lstrip("/").lower()}
-                unsupported = [path for path in unsupported if path.lower() in reserved]
-            if unsupported:
-                raise Error("INSTALLER_REQUIRED", f"This archive needs a different installation procedure: {unsupported[0]}")
-            if job.custom:
-                if len(metadata) != 1:
-                    raise Error("MISSING_METADATA", "A custom archive must contain meta.ini at its root.")
-                source = self.custom_source(metadata[0])
-                if source is None:
-                    return mobase.InstallResult.CANCELED
-                job.source = source
-                # Package metadata is input, not a replacement for MO2's installed bookkeeping.
-                metadata[0].detach()
+                metadata = [path for path in metadata if path.lower() in reserved]
+            if metadata:
+                raise Error("INSTALLER_REQUIRED", f"Reserved MO2 metadata in archive: {metadata[0]}")
             if configs:
                 # Match the wrapper layout accepted by FOMOD Plus before delegating;
                 # otherwise a silent Simple Installer could bypass the wizard.
@@ -564,7 +580,7 @@ class InstallMod(mobase.IPluginInstallerSimple):
             return mobase.InstallResult.CANCELED
         # -1 prevents filename guesses or a previous mod's Nexus ID from surviving Replace.
         # Existing installers still prepare the payload and perform extraction.
-        if job.custom:
+        if not job.nexus:
             return mobase.InstallResult.NOT_ATTEMPTED, tree, job.source["version"], -1
         return mobase.InstallResult.NOT_ATTEMPTED
 
@@ -633,26 +649,18 @@ class InstallMod(mobase.IPluginInstallerSimple):
                       "repository": mod.repository(), "category": meta.value("category", ""),
                       "nexusFileStatus": meta.value("nexusFileStatus", 0, type=int)}
             source = job.source
-            associated = Path(actual["installationFile"])
-            if not associated.is_absolute():
-                associated = Path(self.organizer.downloadsPath()) / associated
             if (actual["gameName"] != source["gameName"] or actual["modID"] != source["modID"]
                     or mod.version() != mobase.VersionInfo(source["version"])
                     or actual["repository"] != source["repository"]
-                    or meta.value("repository", "") != source["repository"]
-                    or path_key(associated) != path_key(job.archive)):
-                raise Error("VERIFY_FAILED", "Installed game, version, identity, or archive association differs from the requested package.")
-            if job.custom:
-                if actual["installedFiles"]:
-                    raise Error("VERIFY_FAILED", "The custom mod retained Nexus upload associations.")
-            elif [source["modID"], source["fileID"]] not in actual["installedFiles"]:
-                raise Error("VERIFY_FAILED", "The installed Nexus upload association is missing.")
+                    or meta.value("repository", "") != source["repository"]):
+                raise Error("VERIFY_FAILED", "Installed game, version, or identity differs from the requested package.")
+            job.check_associations(actual["installationFile"], meta.value("installationFile"), actual["installedFiles"])
             if job.previous and self.target(job.name, True) != job.previous:
                 raise Error("PROFILE_CHANGED", "Replacement changed the mod's enabled state or priority.")
             content = sorted(p.name for p in directory.iterdir() if p.name.lower() != "meta.ini")
             if not content:
                 raise Error("VERIFY_FAILED", "The installed mod contains no payload.")
-            if not job.custom:
+            if not job.local:
                 download = self.ini(Path(str(job.archive) + ".meta"))
                 if not download.value("installed", False, type=bool) or download.value("uninstalled", False, type=bool):
                     raise Error("VERIFY_FAILED", "MO2 has not marked this download installed.")

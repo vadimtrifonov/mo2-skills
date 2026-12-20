@@ -49,8 +49,8 @@ class FomodHarness(Harness):
 
     def start(self, case, replace=False):
         args = ["install", case["archive"], "--replace" if replace else "--name", case["name"], "--profile", "Test"]
-        if case.get("custom"):
-            args.append("--custom")
+        if case.get("local"):
+            args.append("--local")
         return self.cli(*args, expected="needs_input")
 
     def answer(self, state, action="stay", select=(), deselect=(), expected="needs_input"):
@@ -185,9 +185,9 @@ def skyvraan(h, case):
             "descriptions_and_stale_answers": True, "restored_choices": True}
 
 
-def custom_fixture(root):
-    archive = root / "Custom FOMOD.zip"
-    xml = '''<config><moduleName>Custom choices</moduleName><installSteps order="Explicit"><installStep name="Choices">
+def local_fixture(root):
+    archive = root / "Local FOMOD.zip"
+    xml = '''<config><moduleName>Local choices</moduleName><installSteps order="Explicit"><installStep name="Choices">
 <optionalFileGroups order="Explicit">
 <group name="Required" type="SelectAll"><plugins><plugin name="Base"><description>Required base</description><files><file source="files/base.ini" destination="SKSE/Plugins/example.ini" priority="0"/></files><typeDescriptor><type name="Required"/></typeDescriptor></plugin></plugins></group>
 <group name="Variant" type="SelectExactlyOne"><plugins order="Explicit">
@@ -198,16 +198,16 @@ def custom_fixture(root):
 <group name="Unavailable" type="SelectAny"><plugins><plugin name="Unavailable"><description>Unavailable choice</description><files><file source="files/never.ini" destination="SKSE/Plugins/never.ini"/></files><typeDescriptor><type name="NotUsable"/></typeDescriptor></plugin></plugins></group>
 </optionalFileGroups></installStep></installSteps></config>'''
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("meta.ini", "[General]\nversion=2.1.0\ngameName=SkyrimSE\n")
         z.writestr("fomod/ModuleConfig.xml", xml)
-        z.writestr("fomod/info.xml", "<fomod><Name>Custom choices</Name><Version>99.0</Version></fomod>")
+        z.writestr("fomod/info.xml", "<fomod><Name>Local choices</Name><Version>99.0</Version></fomod>")
         for name in ("base", "a", "b", "extra", "never"):
             z.writestr(f"files/{name}.ini", f"[General]\nvalue={name}\n")
-    return {"name": "Test Custom FOMOD", "archive": str(archive), "custom": True}
+    Path(str(archive) + ".meta").write_text("[General]\nversion=2.1.0\ngameName=SkyrimSE\n", encoding="utf-8")
+    return {"name": "Test Local FOMOD", "archive": str(archive), "local": True}
 
 
-def custom_choices(h):
-    case = custom_fixture(h.root)
+def local_choices(h):
+    case = local_fixture(h.root)
     state = h.start(case)
     groups = h.options(state)
     required, = groups["Required"]
@@ -228,6 +228,7 @@ def custom_choices(h):
     result = h.answer(state, "install", select=[beta["id"]], deselect=[extra["id"]], expected="complete")
     assert result["metadata"]["version"] == "2.1.0.0", result
     assert result["metadata"]["modID"] == 0 and result["metadata"]["installedFiles"] == [], result
+    assert result["metadata"]["installationFile"] == "", result
     expected = {"SKSE/Plugins/example.ini": hashlib.sha256(b"[General]\nvalue=b\n").hexdigest()}
     assert payload(h.mods / case["name"]) == expected
     restored = h.start(case, replace=True)
@@ -236,7 +237,7 @@ def custom_choices(h):
     assert not groups["Optional"][0]["selected"], groups
     h.cancel(restored)
     assert payload(h.mods / case["name"]) == expected
-    return {"required_and_disabled_choices": True, "priority_mapping": True, "custom_metadata": True,
+    return {"required_and_disabled_choices": True, "priority_mapping": True, "local_metadata": True,
             "manual_deselection_persisted": True}
 
 
@@ -252,27 +253,27 @@ def contract_fixtures(root):
     normal = base.replace("MAPPING", '<file source="files/alpha.ini" destination="SKSE/Plugins/chosen.ini"/>')
     packaged = "[General]\nnotes=PACKAGED NOTES\ncomments=PACKAGED COMMENTS\ncategory=48\n"
 
-    def archive(label, xml, custom=False):
-        path = root / "downloads" / (label + ".zip")
+    def archive(label, xml, local=False):
+        path = (root if local else root / "downloads") / (label + ".zip")
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as output:
             output.writestr("fomod/ModuleConfig.xml", xml)
             for variant in ("alpha", "beta", "final"):
                 output.writestr("files/" + variant + ".ini", variant)
+            output.writestr("meta.ini", packaged)
             output.writestr("files/renamed.txt", packaged)
-            if custom:
-                output.writestr("meta.ini", "[General]\nversion=2.1.0\ngameName=SkyrimSE\n")
-            else:
-                output.writestr("files/meta.ini", packaged)
-        if not custom:
+            output.writestr("files/meta.ini", packaged)
+        if local:
+            Path(str(path) + ".meta").write_text("[General]\nversion=2.1.0\ngameName=SkyrimSE\n", encoding="utf-8")
+        else:
             write_nexus_sidecar(path, game="skyrimspecialedition", mod_id=58101, file_id=799533,
                                 file_name=label, file_version="1.0", file_category="MAIN", mod_name="Contract fixture", mod_category=108)
-        return {"name": label, "archive": str(path), "custom": custom, "source_hash": hashlib.sha256(path.read_bytes()).hexdigest()}
+        return {"name": label, "archive": str(path), "local": local, "source_hash": hashlib.sha256(path.read_bytes()).hexdigest()}
 
-    unsafe = [archive(label, base.replace("MAPPING", mapping), custom) for label, mapping, custom in (
+    unsafe = [archive(label, base.replace("MAPPING", mapping), local) for label, mapping, local in (
         ("Folder metadata", '<folder source="files" destination=""/>', False),
         ("Empty file destination", '<file source="files/meta.ini" destination=""/>', False),
         ("Renamed metadata", '<file source="files/renamed.txt" destination="MeTa.InI"/>', False),
-        ("Custom renamed metadata", '<file source="files/renamed.txt" destination="meta.ini"/>', True))]
+        ("Local renamed metadata", '<file source="files/renamed.txt" destination="meta.ini"/>', True))]
     conditional = normal.replace("</config>", '''<conditionalFileInstalls><patterns><pattern><dependencies><flagDependency flag="never" value="On"/></dependencies><files><folder source="files" destination=""/></files></pattern></patterns></conditionalFileInstalls></config>''')
     unsafe.extend((
         archive("Conditional metadata", conditional),
@@ -308,8 +309,8 @@ def interaction_contracts(h, fixtures):
     before = (target / "meta.ini").read_bytes(), payload(target)
     for case in fixtures["unsafe"]:
         args = ["install", case["archive"], "--replace", target.name, "--profile", "Test"]
-        if case["custom"]:
-            args.append("--custom")
+        if case["local"]:
+            args.append("--local")
         rejected = h.cli(*args, expected="failed")
         assert rejected["error"]["code"] == "INSTALLER_REQUIRED" and "meta.ini" in rejected["error"]["message"], rejected
         assert "unselected" in rejected["error"]["message"] and "files" in rejected["error"]["message"], rejected
@@ -385,7 +386,7 @@ def exercise(root, cases):
                                        "installed_files": len(payload(h.mods / case["name"]))}
             h.save_metadata(case["name"])
             check_metadata(root, [case])
-        report["custom"] = custom_choices(h)
+        report["local"] = local_choices(h)
         saved = {c["name"]: h.control("fomod_saved", name=c["name"])["fomod"] for c in cases}
         save(root / "saved-choices.json", saved)
         for value in saved.values():

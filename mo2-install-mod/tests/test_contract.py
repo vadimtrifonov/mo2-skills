@@ -17,7 +17,7 @@ import wire
 
 
 def native_module():
-    qt = SimpleNamespace(QSettings=object, QTimer=Mock(), qVersion=lambda: "6.7.1")
+    qt = SimpleNamespace(QSettings=object, QTimer=Mock(), QUrl=object, qVersion=lambda: "6.7.1")
     base = SimpleNamespace(IPluginInstallerSimple=object,
                            InstallResult=SimpleNamespace(SUCCESS=0, CANCELED=2, NOT_ATTEMPTED=4))
     spec = importlib.util.spec_from_file_location("mo2_install_mod.native_unit", PROJECT / "plugins/mo2_install_mod/native.py")
@@ -71,15 +71,15 @@ class ClientTests(unittest.TestCase):
                 self.assertEqual(code, 1 if failure else 2)
                 self.assertEqual(result["error"]["message"] if failure else result["dialog"]["text"], text)
 
-    def test_custom_install_keeps_the_shared_command_and_exact_target(self):
+    def test_local_install_keeps_the_shared_command_and_exact_target(self):
         target = Mock()
         target.request.return_value = {"status": "accepted", "operation": "a" * 32}
         with patch.object(client, "Client", return_value=target), redirect_stdout(io.StringIO()):
-            code = client.main(["--instance", ".", "install", "example.zip", "--custom",
+            code = client.main(["--instance", ".", "install", "example.zip", "--local",
                                 "--profile", "Test", "--replace", "Exact target", "--wait", "0"])
         self.assertEqual(code, 3)
         target.request.assert_called_once_with("install", archive=str(Path("example.zip").resolve()),
-                                               profile="Test", name="Exact target", replace=True, custom=True)
+                                               profile="Test", name="Exact target", replace=True, local=True)
         target.wait.assert_not_called()
 
     def test_fomod_response_and_details_use_the_existing_operation(self):
@@ -136,6 +136,18 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(result["status"], "unknown")
         self.assertEqual(result["operation"], "a" * 32)
         self.assertEqual(result["session"], "b" * 32)
+
+    def test_locked_reply_does_not_repeat_installation(self):
+        target = object.__new__(client.Client)
+        target.folder = Path(tempfile.gettempdir())
+        target.instance = "Test"
+        target.session = "b" * 32
+        target.endpoint = {"session": target.session, "pid": 1, "version": wire.VERSION}
+        with patch.object(client, "alive", return_value=True), patch.object(client, "write_json") as send, \
+                patch.object(client, "read_json", side_effect=[PermissionError(), {"status": "accepted"}]) as read:
+            self.assertEqual(target.request("install", name="Example")["status"], "accepted")
+        send.assert_called_once()
+        self.assertEqual(read.call_args_list[0], read.call_args_list[1])
 
     def test_transport_read_error_keeps_the_installation_id(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -323,6 +335,7 @@ class OperationTests(unittest.TestCase):
 
     def test_native_return_interface_is_not_dereferenced_after_end_hook_refresh(self):
         job = self.job()
+        job.source = {"repository": "Nexus"}
         controller = self.controller(job)
         returned = Mock()
         returned.name.side_effect = AssertionError("This interface was invalidated by an installer's refresh")
@@ -466,7 +479,7 @@ class OperationTests(unittest.TestCase):
         for phase in ("first_refresh", "metadata_write", "register_refresh", "second_refresh"):
             with self.subTest(phase=phase):
                 job = self.job()
-                job.custom = True
+                job.local = True
                 job.native_started = True
                 job.native_result = native.mobase.InstallResult.SUCCESS
                 job.native_name = job.name
@@ -485,7 +498,7 @@ class OperationTests(unittest.TestCase):
                     if phase == "first_refresh":
                         controller.run(job)
                     else:
-                        controller.apply_custom_metadata(job)
+                        controller.apply_non_nexus_metadata(job)
                 if phase == "metadata_write":
                     self.assertEqual(job.status, "failed")
                     self.assertIsNone(controller.active)
@@ -586,12 +599,12 @@ class OperationTests(unittest.TestCase):
         controller = self.controller(current)
         controller.verify(old)
         controller.wait_for_metadata(old)
-        controller.apply_custom_metadata(old)
+        controller.apply_non_nexus_metadata(old)
         controller.organizer.modList.assert_not_called()
         self.assertIs(controller.active, current)
 
 
-class CustomTests(unittest.TestCase):
+class LocalTests(unittest.TestCase):
     job = OperationTests.job
     controller = OperationTests.controller
 
@@ -600,6 +613,8 @@ class CustomTests(unittest.TestCase):
             root = Path(folder)
             downloads = root / "downloads"
             downloads.mkdir()
+            nested_downloads = downloads / "nested"
+            nested_downloads.mkdir()
             target = root / "mods/Target"
             target.mkdir(parents=True)
             controller = self.controller(self.job())
@@ -607,26 +622,64 @@ class CustomTests(unittest.TestCase):
             controller.organizer.profileName.return_value = "Test"
             controller.organizer.downloadsPath.return_value = str(downloads)
             controller.organizer.modsPath.return_value = str(root / "mods")
-            controller.source = Mock(return_value={})
+            controller.archive_source = Mock(return_value={})
             request = {"command": "install", "id": "a" * 32, "profile": "Test", "name": "Target", "replace": False}
-            for directory, custom, replacing, error in ((root, True, False, None), (downloads, True, False, None),
+            for directory, local, replacing, error in ((root, True, False, None),
+                                                         (downloads, True, False, "INVALID_ARCHIVE"),
+                                                         (nested_downloads, True, False, "INVALID_ARCHIVE"),
                                                          (root, False, False, "INVALID_ARCHIVE"),
                                                          (downloads, False, False, None),
                                                          (target, True, True, "INVALID_ARCHIVE")):
-                with self.subTest(directory=directory, custom=custom, replacing=replacing):
+                with self.subTest(directory=directory, local=local, replacing=replacing):
                     archive = directory / "package.zip"
                     archive.write_bytes(b"Archive contents are read by MO2")
                     controller.active = None
-                    controller.source.reset_mock()
-                    arguments = dict(request, archive=str(archive), custom=custom, replace=replacing)
+                    controller.archive_source.reset_mock()
+                    arguments = dict(request, archive=str(archive), local=local, replace=replacing)
                     if error:
                         with self.assertRaises(native.Error) as caught:
                             controller.dispatch(arguments)
                         self.assertEqual(caught.exception.code, error)
                     else:
                         result = controller.dispatch(arguments)
-                        self.assertEqual((result["status"], result["custom"]), ("accepted", custom))
-                        self.assertEqual(controller.source.call_count, 0 if custom else 1)
+                        self.assertEqual((result["status"], result["local"]), ("accepted", local))
+                        controller.archive_source.assert_called_once_with(archive, local)
+
+    def test_local_metadata_clears_the_archive_before_reloading(self):
+        job = self.job()
+        job.local = True
+        job.source = {"version": "1.2.3.0", "gameName": "SkyrimSE", "modID": 0, "repository": ""}
+        controller = self.controller(job)
+        controller.organizer.modsPath.return_value = tempfile.gettempdir()
+        settings = Mock()
+        settings.status.return_value = 0
+        controller.ini = Mock(return_value=settings)
+        controller.refresh = Mock()
+        with patch.object(native, "QSettings", SimpleNamespace(Status=SimpleNamespace(NoError=0))):
+            controller.apply_non_nexus_metadata(job)
+        settings.setValue.assert_any_call("installationFile", "")
+        settings.sync.assert_called_once_with()
+        controller.refresh.assert_called_once_with(job, controller.verify)
+        self.assertIsNone(job.error)
+
+    def test_archive_and_upload_associations(self):
+        job = self.job()
+        job.local = True
+        job.check_associations("", "", [])
+        with self.assertRaises(native.Error):
+            job.check_associations("", "stale.zip", [])
+
+        job.local = False
+        job.check_associations("archive.7z", "archive.7z", [])
+        with self.assertRaises(native.Error):
+            job.check_associations("stale.zip", "archive.7z", [])
+        with self.assertRaises(native.Error):
+            job.check_associations("archive.7z", "archive.7z", [[42, 101]])
+
+        job.source = {"repository": "Nexus", "modID": 42, "fileID": 101}
+        job.check_associations("archive.7z", "archive.7z", [[42, 101]])
+        with self.assertRaises(native.Error):
+            job.check_associations("archive.7z", "archive.7z", [[42, 100]])
 
     def test_fomod_layout_and_mod_root_metadata_are_checked_before_delegation(self):
         class Tree(list):
@@ -638,12 +691,13 @@ class CustomTests(unittest.TestCase):
             def isDir(self): return True
         for metadata, config, enabled, fallback, error in (("Package/files/meta.ini", "Package/fomod/ModuleConfig.xml", True, False, None),
                                                            ("Package/meta.ini", "Package/fomod/ModuleConfig.xml", True, False, "INSTALLER_REQUIRED"),
-                                                           ("meta.ini", "Package/fomod/ModuleConfig.xml", True, False, "INSTALLER_REQUIRED"),
+                                                           ("meta.ini", "Package/fomod/ModuleConfig.xml", True, False, None),
                                                            (None, "Package/other/fomod/ModuleConfig.xml", True, False, "INSTALLER_REQUIRED"),
                                                            (None, "Package/fomod/ModuleConfig.xml", False, False, "INSTALLER_REQUIRED"),
                                                            (None, "Package/fomod/ModuleConfig.xml", True, True, "INSTALLER_REQUIRED")):
             with self.subTest(metadata=metadata, config=config, enabled=enabled, fallback=fallback):
                 job = self.job()
+                job.source = {"repository": "Nexus"}
                 controller = self.controller(job)
                 controller.organizer.isPluginEnabled.return_value = enabled
                 controller.organizer.pluginSetting.return_value = fallback
@@ -655,7 +709,9 @@ class CustomTests(unittest.TestCase):
                     entry.name.return_value = path.rsplit("/", 1)[-1]
                     entry.path.return_value = path
                     entry.isFile.return_value = True
+                    entry.detach.side_effect = lambda e=entry: entries.remove(e)
                     entries.append(entry)
+                tree.find = lambda path: next((e for e in entries if e.path("/") == path), None)
                 tree.walk = lambda callback: [callback("", entry) for entry in entries]
                 with patch.object(native.mobase, "IFileTree", SimpleNamespace(CONTINUE=0), create=True), \
                         patch.object(native.mobase, "GuessQuality", SimpleNamespace(USER=3), create=True):
@@ -697,107 +753,47 @@ class CustomTests(unittest.TestCase):
                 original.detach.assert_not_called()
                 original.move.assert_not_called()
 
-    def test_embedded_metadata_requires_version_and_resolves_game(self):
+    def test_local_sidecar_supplies_version_and_optional_game(self):
         controller = self.controller(self.job())
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        extracted = Path(folder.name) / "meta.ini"
-        extracted.write_text("[General]\nversion=1.2.3\n", encoding="utf-8")
-        controller._manager = Mock()
-        controller._manager.return_value.extractFile.return_value = str(extracted)
-        controller.organizer.managedGame.return_value.gameShortName.return_value = "SkyrimVR"
-        games = {name.lower(): SimpleNamespace(gameShortName=lambda n=name: n) for name in ("SkyrimSE", "SkyrimVR")}
+        managed = controller.organizer.managedGame.return_value
+        managed.gameShortName.return_value = "SkyrimVR"
+        managed.validShortNames.return_value = ["Skyrim", "SkyrimSE"]
+        games = {name.lower(): SimpleNamespace(gameShortName=lambda n=name: n) for name in ("SkyrimSE", "SkyrimVR", "Starfield")}
         controller.organizer.getGame.side_effect = lambda name: games.get(name.lower())
         version = Mock()
-        version.isValid.return_value = True
         version.canonicalString.return_value = "1.2.3.0"
-        for fields, error in (({"version": "1.2.3", "gameName": "skyrimse", "modid": 999}, None),
-                              ({"version": "1.2.3"}, None), ({}, "INVALID_METADATA"),
-                              ({"version": "   "}, "INVALID_METADATA"), ({"version": "v"}, "INVALID_METADATA"),
-                              ({"version": ["1", "2"]}, "INVALID_METADATA"),
-                              ({"version": "1.2.3", "gameName": "Unknown"}, "INVALID_METADATA")):
-            with self.subTest(fields=fields):
-                version.canonicalString.return_value = "" if fields.get("version") == "v" else "1.2.3.0"
-                settings = Mock()
-                settings.status.return_value = 0
-                settings.value.side_effect = lambda key, default: fields.get(key, default)
-                controller.ini = Mock(return_value=settings)
-                with patch.object(native, "QSettings", SimpleNamespace(Status=SimpleNamespace(NoError=0))), \
-                        patch.object(native.mobase, "VersionInfo", return_value=version, create=True):
-                    if error:
-                        with self.assertRaises(native.Error) as caught:
-                            controller.custom_source(Mock())
-                        self.assertEqual(caught.exception.code, error)
-                    else:
-                        result = controller.custom_source(Mock())
-                        self.assertEqual(result, {"version": "1.2.3.0", "gameName": "SkyrimSE" if "gameName" in fields else "SkyrimVR",
-                                                  "modID": 0, "repository": ""})
-
-    def test_metadata_extraction_uses_unique_native_paths_and_processes_events(self):
-        controller = self.controller(self.job())
-        controller._manager = Mock()
-        settings = Mock()
-        settings.value.side_effect = lambda key, default: {"version": "1.2.3", "gameName": "SkyrimSE"}.get(key, default)
-        settings.status.return_value = 0
-        controller.ini = Mock(return_value=settings)
-        version = Mock()
-        version.canonicalString.return_value = "1.2.3.0"
-        paths, silent_flags = [], []
         with tempfile.TemporaryDirectory() as folder:
-            def extract(entry, silent):
-                path = Path(folder) / entry.path()
-                path.write_text("[General]\nversion=1.2.3\n", encoding="utf-8")
-                paths.append(path)
-                silent_flags.append(silent)
-                return str(path)
-            controller._manager.return_value.extractFile.side_effect = extract
-            for _ in range(2):
-                entry = Mock()
-                entry.path.return_value = "meta.ini"
-                def move(moved, name):
-                    moved.path.return_value = name
-                    return True
-                entry.parent.return_value.move.side_effect = move
-                with patch.object(native, "QSettings", SimpleNamespace(Status=SimpleNamespace(NoError=0))), \
-                        patch.object(native.mobase, "VersionInfo", return_value=version, create=True):
-                    controller.custom_source(entry)
-        self.assertEqual(silent_flags, [False, False])
-        self.assertEqual(len(set(paths)), 2)
-        self.assertTrue(all(path.name != "meta.ini" for path in paths))
-        self.assertEqual([call.args[0] for call in controller.ini.call_args_list], paths)
-
-    def test_metadata_extraction_cancellation_is_not_a_metadata_error(self):
-        for failed in (False, True):
-            with self.subTest(failed=failed):
-                job = self.job()
-                job.custom = True
-                controller = self.controller(job)
-                controller._manager = Mock()
-                controller._manager.return_value.extractFile.return_value = ""
-                if failed:
-                    controller._manager.return_value.extractFile.side_effect = RuntimeError("Extraction failed")
-                entry = Mock()
-                entry.name.return_value = "meta.ini"
-                entry.path.return_value = "meta.ini"
-                tree = Mock()
-                tree.walk.side_effect = lambda visit: visit("", entry)
-                name = Mock()
-                with patch.object(native.mobase, "IFileTree", SimpleNamespace(STOP=1, CONTINUE=0), create=True):
-                    result = controller.install(name, tree, "date fallback", 12345)
-                self.assertEqual(result, native.mobase.InstallResult.CANCELED)
-                self.assertEqual(job.source, {})
-                self.assertIsNone(job.guessed_name)
-                name.reset.assert_not_called()
-                entry.detach.assert_not_called()
-                if failed:
-                    self.assertEqual(job.error, {"code": "MO2_ERROR", "message": "Extraction failed"})
-                else:
-                    self.assertIsNone(job.error)
+            archive = Path(folder) / "package.7z"
+            sidecar = Path(folder) / "package.7z.meta"
+            sidecar.touch()
+            for fields, game in (({"version": "1.2.3", "gameName": "skyrimse"}, "SkyrimSE"),
+                                 ({"version": "1.2.3"}, "SkyrimVR"),
+                                 ({"version": "1.2.3", "gameName": "Starfield"}, None),
+                                 ({"version": ["1", "2"]}, None),
+                                 ({"version": "1.2.3", "modID": "42"}, None),
+                                 ({"version": "1.2.3", "directURL": "https://example.org/mod.7z"}, None)):
+                with self.subTest(fields=fields):
+                    settings = Mock()
+                    settings.status.return_value = 0
+                    settings.value.side_effect = fields.get
+                    settings.contains.side_effect = fields.__contains__
+                    controller.ini = Mock(return_value=settings)
+                    with patch.object(native, "QSettings", SimpleNamespace(Status=SimpleNamespace(NoError=0))), \
+                            patch.object(native.mobase, "VersionInfo", return_value=version, create=True):
+                        if game:
+                            result = controller.archive_source(archive, True)
+                            self.assertEqual(result, {"version": "1.2.3.0", "gameName": game, "modID": 0, "repository": ""})
+                        else:
+                            with self.assertRaises(native.Error) as caught:
+                                controller.archive_source(archive, True)
+                            self.assertEqual(caught.exception.code, "INVALID_METADATA")
+                    controller.ini.assert_called_once_with(sidecar)
 
     def test_nested_archive_cannot_replace_source_metadata(self):
         job = self.job()
-        job.custom = True
+        job.local = True
         job.source = {"version": "1.0.0.0"}
+        job.guessed_name = Mock()
         controller = self.controller(job)
         tree = Mock()
         result = controller.install(Mock(), tree, "2.0.0", 0)
@@ -805,35 +801,6 @@ class CustomTests(unittest.TestCase):
         self.assertEqual(job.error["code"], "INSTALLER_REQUIRED")
         self.assertEqual(job.source, {"version": "1.0.0.0"})
         tree.walk.assert_not_called()
-
-    def test_custom_metadata_is_consumed_before_native_delegation(self):
-        for custom, entry_path, expected in ((True, "meta.ini", "delegate"), (True, None, "MISSING_METADATA"),
-                                            (True, "Data/meta.ini", "INSTALLER_REQUIRED"),
-                                            (True, "fomod/moduleconfig.xml", "MISSING_METADATA"),
-                                            (False, "meta.ini", "INSTALLER_REQUIRED")):
-            with self.subTest(custom=custom, path=entry_path):
-                job = self.job()
-                job.custom = custom
-                controller = self.controller(job)
-                controller.custom_source = Mock(return_value={"version": "1.2.3.0"})
-                entry = Mock()
-                entry.name.return_value = entry_path.rsplit("/", 1)[-1] if entry_path else ""
-                entry.path.return_value = entry_path
-                entry.isFile.return_value = True
-                tree = Mock()
-                tree.walk.side_effect = lambda visit: visit("", entry) if entry_path else None
-                name = Mock()
-                with patch.object(native.mobase, "IFileTree", SimpleNamespace(STOP=1, CONTINUE=0), create=True), \
-                        patch.object(native.mobase, "GuessQuality", SimpleNamespace(USER=3), create=True):
-                    result = controller.install(name, tree, "date fallback", 12345)
-                if expected == "delegate":
-                    self.assertEqual(result, (native.mobase.InstallResult.NOT_ATTEMPTED, tree, "1.2.3.0", -1))
-                    entry.detach.assert_called_once_with()
-                    self.assertIsNone(job.error)
-                else:
-                    self.assertEqual(result, native.mobase.InstallResult.CANCELED)
-                    self.assertEqual(job.error["code"], expected)
-                    entry.detach.assert_not_called()
 
 
 if __name__ == "__main__":
