@@ -1,23 +1,19 @@
 ---
 name: mo2-run
-description: Run a configured executable through a Mod Organizer 2 profile. Use when a process must run inside MO2's virtual filesystem.
+description: Run a program inside Mod Organizer 2's virtual filesystem by executable path or configured title.
 compatibility: MO2 2.5.2, MO2 2.5.3.
 ---
 
 # MO2 Run
 
-`run -e <title>` uses the executable settings saved in MO2, including its arguments and working directory.
+## Choose the target
 
-## Inputs
+- `run -e <title>` uses the arguments and working directory saved under `[customExecutables]` in `ModOrganizer.ini`.
+- `run -c <working directory> -a <arguments> <absolute executable path>` runs a program without registering it in MO2.
 
-Identify:
-
-- the portable MO2 root containing `ModOrganizer.exe`;
-- the profile name (profiles are stored in `<MO2 root>\profiles` by default);
-- the exact configured-executable title in MO2;
-- the environment variables that the configured executable must inherit.
-
-Configured executables are stored under `[customExecutables]` in `ModOrganizer.ini`.
+Pass the program's arguments to `-a` as one string, without the executable path.
+Quote paths with spaces inside that string.
+Omit `-a` or `-c` if not needed.
 
 ### Root Builder
 
@@ -52,7 +48,8 @@ For SteamVR, pass the complete `run.environment` object returned by the session 
 ```powershell
 $mo2Root = [IO.Path]::GetFullPath('<portable MO2 root>')
 $profile = '<profile>'
-$executableTitle = '<configured title>'
+$target = @('-e', '<configured title>')
+# Or: $target = @('-c', '<working directory>', '-a', '--input "C:\path with spaces\file"', '<absolute executable path>')
 $environment = $null
 
 $info = [Diagnostics.ProcessStartInfo]::new()
@@ -66,7 +63,7 @@ if ($null -ne $environment) {
     }
 }
 
-foreach ($argument in @('-p', $profile, 'run', '-e', $executableTitle)) {
+foreach ($argument in @('-p', $profile, 'run') + $target) {
     [void] $info.ArgumentList.Add($argument)
 }
 
@@ -78,14 +75,15 @@ $mo2Process = [Diagnostics.Process]::Start($info)
 }
 ```
 
-Starting MO2 does not establish target readiness.
-Use current-run log, observe the target process, or IPC response.
+A successful launch does not mean the target is ready.
+MO2 can also exit with code `0` if the target fails.
+Verify readiness or completion from the target's log, output or IPC response for this run.
 The default MO2 launch log is `<MO2 root>/logs/mo_interface.log`.
 
 ## Lifetime and cleanup
 
 Keep the fresh MO2 process alive while the target uses its virtual filesystem.
-MO2's `run -e` operation normally waits for the launched process tree and performs post-run cleanup after it exits.
+MO2's `run` operation normally waits for the launched process tree and performs post-run cleanup after it exits.
 
 The invoking task owns the target process.
 On completion:
