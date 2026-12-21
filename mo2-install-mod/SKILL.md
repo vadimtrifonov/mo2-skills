@@ -131,4 +131,12 @@ Use the returned view after each answer.
 `CHOICE_REJECTED` can leave partial selections without advancing.
 A failed answer does not end the installation; query its status before responding again.
 
-Tell the user which FOMOD options were used.
+Report FOMOD choices in the final reply as in this example:
+
+**FOMOD — powerofthree's Tweaks**
+
+Main → DLL (select one)
+
+- ☐ SSE/AE 1.7.99+ (default)
+- ☐ SSE/AE 1.6.1170
+- ☑ SSE 1.5.97
