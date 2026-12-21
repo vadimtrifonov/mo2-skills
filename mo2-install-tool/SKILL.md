@@ -19,7 +19,6 @@ Read `[Settings]` in `$ini` to resolve `$base` from `base_directory`, which defa
 
 For new instance-local tools, use `$base/tools/<tool>/`; keep the existing location on updates.
 Omit an enclosing archive wrapper but retain the distribution's relative layout.
-Close the affected tool before replacing its files.
 
 Replace the distribution's files and remove its obsolete files; retain or migrate settings and separately installed additions.
 Use release instructions and old/new archives to determine which files fall into each category.
@@ -49,8 +48,8 @@ Expand-Archive -LiteralPath $archive -DestinationPath $stage
 
 ## INI editing
 
-Edit `ModOrganizer.ini`, profile `settings.ini`, and download `.meta` sidecars as UTF-8.
-Close MO2 before editing these files, which it caches while running.
+MO2 caches `ModOrganizer.ini`, profile `settings.ini`, and download `.meta` sidecars.
+Close MO2 when idle, then edit these files as UTF-8.
 Change only the intended keys; preserve unrelated entries, groups, and opaque Qt values such as `@ByteArray(...)` and `@Variant(...)`.
 
 Array keys use a literal backslash, while backslashes in string values need `\\`.

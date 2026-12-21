@@ -24,7 +24,8 @@ The installer ignores `meta.ini` at the archive root and rejects FOMOD instructi
 | Nexus download | Directly in Downloads | [Nexus metadata](#nexus-metadata) |
 
 `installationFile` holds the download filename and stays empty for local packages.
-MO2 caches download metadata, so edit download sidecars with MO2 closed and preserve existing `installed` and `uninstalled` flags.
+MO2 caches download metadata.
+Close MO2 when idle, then edit download sidecars without changing the `installed` and `uninstalled` flags.
 
 For local packages and direct downloads, `gameName` must match the managed game or an alternative MO2 accepts (e.g. `SkyrimSE` for `SkyrimVR`).
 For direct downloads, use the HTTP(S) archive URL.
@@ -64,7 +65,7 @@ Escape a literal initial `@` as `@@`, and line breaks and tabs as `\n`, `\r`, an
 
 ## Install or replace
 
-From the skill directory, with MO2 running:
+Start MO2 if needed, then check the installer status from the skill directory:
 
 ```powershell
 $client = 'plugins/mo2_install_mod/client.py'

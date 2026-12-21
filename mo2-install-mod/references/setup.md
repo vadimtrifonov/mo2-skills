@@ -39,9 +39,6 @@ If an installed plugin does not load, check MO2's crash blacklist.
 
 ## Install or update the package
 
-Close MO2 instances using the target application before changing its plugin files.
-Resolve any active installation before closing its MO2 session.
-
 From this skill's directory, with `$mo2` set to the application directory:
 
 ```powershell
@@ -51,7 +48,7 @@ $exe = (Resolve-Path -LiteralPath (Join-Path $mo2 'ModOrganizer.exe')).Path
 $destination = Join-Path $mo2 'plugins\mo2_install_mod'
 
 if (Get-Process ModOrganizer -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }) {
-    throw 'Close MO2 before replacing its plugin package.'
+    throw 'MO2 is running. Close it when idle, then retry.'
 }
 if (Test-Path -LiteralPath $destination) {
     Remove-Item -LiteralPath $destination -Recurse

@@ -22,7 +22,6 @@ They are shared by every instance using that application directory; MO2's enable
 
 Choose the MO2 2.5.2 build when a release offers builds for different MO2 versions.
 Python plugins require an enabled Python Proxy and use MO2's bundled Python and PyQt environment, not the system Python environment.
-Close MO2 instances using that application directory before replacing plugin files.
 
 | Release layout | Destination |
 | --- | --- |
@@ -68,7 +67,8 @@ Expand-Archive -LiteralPath $archive -DestinationPath $stage
 
 ## INI editing
 
-Edit `ModOrganizer.ini` and download `.meta` sidecars as UTF-8 with MO2 closed; MO2 caches these files.
+MO2 caches `ModOrganizer.ini` and download `.meta` sidecars.
+Close MO2 when idle, then edit these files as UTF-8.
 Change only the intended keys; preserve unrelated entries, groups, and opaque Qt values such as `@ByteArray(...)` and `@Variant(...)`.
 Spaces in keys are encoded as `%20`; a literal backslash separates a plugin name from its setting.
 Backslashes in string values need `\\`, and embedded quotes need `\"`.

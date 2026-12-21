@@ -34,8 +34,8 @@ Get-CimInstance Win32_Process -Filter "Name = 'ModOrganizer.exe'" -ErrorAction S
   Select-Object ProcessId, ExecutablePath, CommandLine
 ```
 
+If MO2 is running, close it when idle and repeat the check.
 Continue only if the query succeeds and returns no processes.
-Do not terminate an existing process automatically; have its owner close it, then check again.
 
 Also confirm that the target application is not running, or record its existing process identities so they cannot be mistaken for this run.
 
